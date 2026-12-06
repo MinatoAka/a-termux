@@ -1,0 +1,8 @@
+# Binaries and build artifacts
+/a-termux
+llama.cpp/
+*.gguf
+*.bin
+
+# Local runtime data
+.env
