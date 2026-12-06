@@ -17,10 +17,34 @@ dijalankan lewat `llama.cpp`.
 - Tools yang dijalankan Go: `read_file`, `write_file`, `list_files`,
   `run_command`, `fetch_url` (HTML otomatis diubah jadi teks).
 
-## Build llama.cpp
+## Install cepat (Termux)
 
 ```bash
-pkg install -y git cmake make
+pkg install -y git
+git clone https://github.com/MinatoAka/a-termux.git
+cd a-termux
+bash install.sh
+```
+
+`install.sh` akan: cek/pasang dependency (`cmake`, `make`, `golang`, `clang`),
+build `llama.cpp`, build binary `a-termux`, lalu memasangnya ke `$PREFIX/bin`.
+
+Opsi:
+
+```bash
+bash install.sh --skip-llama    # lewati build llama.cpp (sudah ada)
+bash install.sh --force-llama   # paksa build ulang llama.cpp
+bash install.sh --prefix DIR    # pasang binary ke DIR lain
+```
+
+Setelah itu jalankan `a-termux`, lalu `list` → `download <n>` → mulai bertanya.
+
+## Build manual
+
+### llama.cpp
+
+```bash
+pkg install -y git cmake make clang
 bash scripts/build_llamacpp.sh
 ```
 
@@ -46,6 +70,7 @@ Perintah di dalam chat: `help`, `list`, `download <n>`, `exit`.
 ## Struktur
 
 ```
+install.sh          installer satu perintah untuk Termux
 cmd/a-termux/       entry point
 internal/device/    deteksi perangkat
 internal/model/     kurasi, cache, download GGUF
