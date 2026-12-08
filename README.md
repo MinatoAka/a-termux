@@ -1,8 +1,21 @@
 # a-termux
 
-Agent AI terminal offline untuk Termux/Android. Berjalan native (tanpa proot),
-tanpa Ollama, tanpa cloud, dan tanpa API key. Model GGUF dari Hugging Face
-dijalankan lewat `llama.cpp`.
+Agent AI terminal offline untuk Android lewat **proot-distro** (lingkungan Linux
+di dalam Termux). Tanpa Ollama, tanpa cloud, dan tanpa API key. Model GGUF dari
+Hugging Face dijalankan lewat `llama.cpp`.
+
+> **Penting:** proyek ini **belum berjalan normal di Termux native**. Build dan
+> runtime `llama.cpp` paling stabil di dalam proot-distro (Debian/Ubuntu).
+> Jalankan semua perintah di bawah dari shell proot, bukan shell Termux asli.
+
+## Kenapa proot, bukan Termux native?
+
+- `llama.cpp` di Termux native memakai Bionic libc; sering gagal build atau
+  crash saat runtime karena perbedaan toolchain di AArch64.
+- Di proot-distro tersedia glibc + toolchain standar (`apt`, `gcc`/`clang`,
+  `cmake`), jadi build dan shared library `llama.cpp` lebih konsisten.
+- Binary `a-termux` sendiri tetap Go murni (`CGO_ENABLED=0`), tapi butuh
+  `llama-server` hasil build proot untuk inferensi model.
 
 ## Fitur
 
@@ -21,17 +34,32 @@ dijalankan lewat `llama.cpp`.
 - Tools yang dijalankan Go: `read_file`, `write_file`, `list_files`,
   `run_command`, `fetch_url` (HTML otomatis diubah jadi teks).
 
-## Install cepat (Termux)
+## Install cepat (proot-distro)
+
+Di **Termux asli**, pasang proot-distro lalu masuk ke Debian:
 
 ```bash
-pkg install -y git
+pkg install -y proot-distro
+proot-distro install debian
+proot-distro login debian
+```
+
+Di dalam shell Debian (proot), install dependency lalu jalankan installer:
+
+```bash
+apt update
+apt install -y git cmake make clang golang
 git clone https://github.com/MinatoAka/a-termux.git
 cd a-termux
 bash install.sh
 ```
 
-`install.sh` akan: cek/pasang dependency (`cmake`, `make`, `golang`, `clang`),
-build `llama.cpp`, build binary `a-termux`, lalu memasangnya ke `$PREFIX/bin`.
+`install.sh` akan: cek dependency, build `llama.cpp`, build binary `a-termux`,
+lalu memasangnya ke `$PREFIX/bin` atau `~/.local/bin` (kalau `$PREFIX` kosong).
+Pastikan folder itu ada di `PATH`.
+
+> Jalankan dengan `bash install.sh`, bukan `./install.sh`, karena shebang default
+> installer menunjuk path Termux native.
 
 Opsi:
 
@@ -41,14 +69,17 @@ bash install.sh --force-llama   # paksa build ulang llama.cpp
 bash install.sh --prefix DIR    # pasang binary ke DIR lain
 ```
 
-Setelah itu jalankan `a-termux`, lalu `list` → `download <n>` → mulai bertanya.
+Setelah itu jalankan `a-termux` (masih di dalam proot), lalu `list` →
+`download <n>` → mulai bertanya.
 
 ## Build manual
 
 ### llama.cpp
 
+Di dalam proot (Debian/Ubuntu):
+
 ```bash
-pkg install -y git cmake make clang
+apt install -y git cmake make clang
 bash scripts/build_llamacpp.sh
 ```
 
@@ -64,6 +95,8 @@ go build -o a-termux ./cmd/a-termux
 ```
 
 ## Menjalankan
+
+Jalankan dari shell proot (bukan Termux native):
 
 ```bash
 ./a-termux
@@ -104,7 +137,7 @@ yang dibuat di home berbeda tetap bisa dipakai.
 ## Struktur
 
 ```
-install.sh          installer satu perintah untuk Termux
+install.sh          installer satu perintah untuk proot-distro
 cmd/a-termux/       entry point
 internal/device/    deteksi perangkat
 internal/model/     kurasi, cache, download GGUF
@@ -116,6 +149,8 @@ scripts/            build llama.cpp
 
 ## Batasan
 
+- Hanya didukung di **proot-distro**; Termux native belum didukung.
 - Model harus ≤4B param.
 - Tool `fetch_url` menolak skema selain http/https dan host privat/loopback.
-- `run_command` menjalankan perintah shell lokal dengan hak akses user Termux.
+- `run_command` menjalankan perintah shell lokal dengan hak akses user aktif
+  (di dalam proot).
