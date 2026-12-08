@@ -58,8 +58,9 @@ bash install.sh
 lalu memasangnya ke `$PREFIX/bin` atau `~/.local/bin` (kalau `$PREFIX` kosong).
 Pastikan folder itu ada di `PATH`.
 
-> Jalankan dengan `bash install.sh`, bukan `./install.sh`, karena shebang default
-> installer menunjuk path Termux native.
+> `bash install.sh` dan `./install.sh` sama-sama bisa (shebang memakai
+> `#!/usr/bin/env bash`). Kalau file belum executable, jalankan
+> `chmod +x install.sh` dulu.
 
 Opsi:
 

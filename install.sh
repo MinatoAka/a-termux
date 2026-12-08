@@ -1,5 +1,5 @@
-#!/data/data/com.termux/files/usr/bin/bash
-# install.sh - installer a-termux untuk Termux/Android (native, tanpa proot).
+#!/usr/bin/env bash
+# install.sh - installer a-termux untuk proot-distro (Debian/Ubuntu) di Termux.
 #
 # Pemakaian:
 #   bash install.sh                 # install normal
@@ -21,7 +21,7 @@ warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31mxx\033[0m %s\n' "$*" >&2; exit 1; }
 
 usage() {
-    sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
     exit 0
 }
 
@@ -36,9 +36,10 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-# --- 1. Pastikan lingkungan Termux ---
-if [ -z "${TERMUX_VERSION:-}" ] && [ ! -d "/data/data/com.termux/files/usr" ]; then
-    warn "Sepertinya bukan Termux. Installer tetap dicoba (best-effort)."
+# --- 1. Deteksi lingkungan ---
+if [ -n "${TERMUX_VERSION:-}" ] || [ -d "/data/data/com.termux/files/usr" ]; then
+    warn "Terdeteksi Termux native. Proyek ini lebih stabil di proot-distro."
+    warn "Lihat README bagian 'Install cepat (proot-distro)'."
 fi
 
 # --- 2. Cek & pasang dependency ---
@@ -49,19 +50,23 @@ done
 
 if [ ${#missing[@]} -gt 0 ]; then
     log "Dependency belum lengkap: ${missing[*]}"
-    if command -v pkg >/dev/null 2>&1; then
-        pkgs=()
-        for c in "${missing[@]}"; do
-            case "$c" in
-                go) pkgs+=("golang") ;;
-                *)  pkgs+=("$c") ;;
-            esac
-        done
+    pkgs=()
+    for c in "${missing[@]}"; do
+        case "$c" in
+            go) pkgs+=("golang") ;;
+            *)  pkgs+=("$c") ;;
+        esac
+    done
+    if command -v apt-get >/dev/null 2>&1; then
+        log "Menjalankan: apt-get install -y ${pkgs[*]}"
+        apt-get update -y || true
+        apt-get install -y "${pkgs[@]}"
+    elif command -v pkg >/dev/null 2>&1; then
         log "Menjalankan: pkg install -y ${pkgs[*]}"
         pkg update -y || true
         pkg install -y "${pkgs[@]}"
     else
-        die "Perintah 'pkg' tidak ditemukan. Install manual: ${missing[*]}"
+        die "Tidak ada apt-get/pkg. Install manual: ${missing[*]}"
     fi
 else
     log "Semua dependency sudah ada."
@@ -104,7 +109,8 @@ esac
 cat <<EOF
 
 $(log "Instalasi selesai!")
-Jalankan:  $BIN_NAME
+Jalankan dari shell proot:  $BIN_NAME
 Di dalam chat:  list  ->  download <n>  ->  mulai bertanya
 Model & runtime disimpan di: ~/.local/share/a-termux
+Catatan: Termux native belum didukung; pakai proot-distro.
 EOF
