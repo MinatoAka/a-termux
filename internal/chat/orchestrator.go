@@ -32,6 +32,18 @@ func NewOrchestrator(server *llama.Server) *Orchestrator {
 	return &Orchestrator{cfg: cfg, modelPath: model.ResolveModelPath(cfg.ActiveModel), server: server}
 }
 
+// DefaultSystemPrompt mengembalikan prompt sistem bawaan.
+func DefaultSystemPrompt() string { return systemPrompt }
+
+// systemPrompt mengembalikan prompt sistem kustom dari config bila ada,
+// kalau tidak memakai prompt bawaan.
+func (o *Orchestrator) systemPrompt() string {
+	if o.cfg != nil && strings.TrimSpace(o.cfg.SystemPrompt) != "" {
+		return o.cfg.SystemPrompt
+	}
+	return systemPrompt
+}
+
 // Run mengirim input pengguna, menjalankan tool bila diminta model, dan
 // mengembalikan jawaban akhir.
 func (o *Orchestrator) Run(input string) (string, error) {
@@ -43,7 +55,7 @@ func (o *Orchestrator) Run(input string) (string, error) {
 	}
 
 	messages := []llama.Message{
-		{Role: "system", Content: systemPrompt},
+		{Role: "system", Content: o.systemPrompt()},
 		{Role: "user", Content: input},
 	}
 

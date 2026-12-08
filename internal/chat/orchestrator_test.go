@@ -40,6 +40,17 @@ func TestTruncate(t *testing.T) {
 	}
 }
 
+func TestSystemPromptCustom(t *testing.T) {
+	o := &Orchestrator{cfg: &Config{SystemPrompt: "prompt kustom"}}
+	if got := o.systemPrompt(); got != "prompt kustom" {
+		t.Fatalf("systemPrompt = %q", got)
+	}
+	o2 := &Orchestrator{}
+	if got := o2.systemPrompt(); got != DefaultSystemPrompt() {
+		t.Fatal("systemPrompt bawaan tidak cocok")
+	}
+}
+
 func TestToolDefinitions(t *testing.T) {
 	defs := toolDefinitions()
 	if len(defs) != 5 {

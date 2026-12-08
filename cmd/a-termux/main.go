@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -19,6 +20,14 @@ func printModelList(models []model.Candidate) {
 	for i, m := range models {
 		fmt.Printf("%-2d %-32s | %7.2f | %7.2f | Yes\n",
 			i, m.ModelName, float64(m.SizeBytes)/1e9, model.RamRequirementGB(m.SizeBytes))
+	}
+}
+
+func printLocalModels(ms []model.LocalModel) {
+	fmt.Println("Index | Nama File                          | Ukuran(GB)")
+	fmt.Println("--------------------------------------------------")
+	for i, m := range ms {
+		fmt.Printf("%-5d| %-35s | %8.2f\n", i, m.Name, float64(m.SizeBytes)/1e9)
 	}
 }
 
@@ -55,9 +64,15 @@ func main() {
 		printModelList(models)
 	}
 
+	// Muat config (dipakai juga untuk menu edit/delete).
+	cfg, _ := chat.LoadConfig()
+	if cfg == nil {
+		cfg = &chat.Config{}
+	}
+
 	// Muat model aktif (kalau ada) ke llama-server.
 	var server *llama.Server
-	if cfg, err := chat.LoadConfig(); err == nil && cfg.ActiveModel != "" {
+	if cfg.ActiveModel != "" {
 		activePath := model.ResolveModelPath(cfg.ActiveModel)
 		if _, statErr := os.Stat(activePath); statErr != nil {
 			fmt.Fprintf(os.Stderr, "\n[!] Model aktif tidak ditemukan: %s\n", cfg.ActiveModel)
@@ -108,7 +123,8 @@ loop:
 				fmt.Fprintln(os.Stderr, "Download gagal:", err)
 				continue
 			}
-			if err := chat.SaveConfig(&chat.Config{ActiveModel: model.ConfigValue(filePath)}); err != nil {
+			cfg.ActiveModel = model.ConfigValue(filePath)
+			if err := chat.SaveConfig(cfg); err != nil {
 				fmt.Fprintln(os.Stderr, "Gagal simpan config:", err)
 			}
 			fmt.Printf("Model %s tersimpan di %s (aktif)\n", m.ModelName, filePath)
@@ -133,7 +149,8 @@ loop:
 				fmt.Printf("File model tidak ditemukan: %s\n", resolved)
 				continue
 			}
-			if err := chat.SaveConfig(&chat.Config{ActiveModel: model.ConfigValue(resolved)}); err != nil {
+			cfg.ActiveModel = model.ConfigValue(resolved)
+			if err := chat.SaveConfig(cfg); err != nil {
 				fmt.Fprintln(os.Stderr, "Gagal simpan config:", err)
 				continue
 			}
@@ -146,19 +163,25 @@ loop:
 			continue
 		}
 
-		switch input {
-		case "exit":
+		switch {
+		case input == "exit":
 			break loop
-		case "help":
+		case input == "help":
 			fmt.Println("Perintah:")
 			fmt.Println("  exit   - keluar")
 			fmt.Println("  help   - tampilkan perintah ini")
-			fmt.Println("  list   - tampilkan rekomendasi model")
+			fmt.Println("  list   - tampilkan rekomendasi model dari HF (atau cache)")
 			fmt.Println("  download <n> - download model ke-<n> dari list")
 			fmt.Println("  model  - tampilkan model aktif & statusnya")
+			fmt.Println("  local  - daftar file model yang sudah ada di disk")
+			fmt.Println("  delete - hapus model lokal (lihat 'local' untuk index)")
 			fmt.Println("  use <path.gguf> - pakai file model lokal")
+			fmt.Println("  modelfile [path] - info model aktif / set file model")
+			fmt.Println("  edit - lihat prompt agent")
+			fmt.Println("  edit <teks> - ubah prompt agent")
+			fmt.Println("  edit reset - kembalikan prompt agent ke bawaan")
 			continue
-		case "model":
+		case input == "model":
 			cfg, err := chat.LoadConfig()
 			if err != nil || cfg.ActiveModel == "" {
 				fmt.Println("Belum ada model aktif. Jalankan 'list' lalu 'download <n>'.")
@@ -173,7 +196,133 @@ loop:
 				fmt.Println("Status      : OK")
 			}
 			continue
-		case "list":
+		case input == "local":
+			locals, err := model.ListLocalModels()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "Gagal membaca folder model:", err)
+				continue
+			}
+			if len(locals) == 0 {
+				fmt.Println("Belum ada file model di folder models.")
+				fmt.Println("Folder:", model.ModelsDir())
+				continue
+			}
+			printLocalModels(locals)
+			fmt.Println("\nHapus dengan: delete <index>")
+			continue
+		case input == "delete" || strings.HasPrefix(input, "delete "):
+			locals, err := model.ListLocalModels()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "Gagal membaca folder model:", err)
+				continue
+			}
+			if len(locals) == 0 {
+				fmt.Println("Belum ada file model untuk dihapus.")
+				continue
+			}
+			parts := strings.Fields(input)
+			if len(parts) == 1 {
+				printLocalModels(locals)
+				fmt.Println("\nUsage: delete <index>  (index dari daftar di atas)")
+				continue
+			}
+			idx, err := strconv.Atoi(parts[1])
+			if err != nil || idx < 0 || idx >= len(locals) {
+				fmt.Println("Index tidak valid.")
+				continue
+			}
+			target := locals[idx]
+			fmt.Printf("Hapus %s (%.2f GB)? (y/n): ", target.Name, float64(target.SizeBytes)/1e9)
+			confirm, _ := reader.ReadString('\n')
+			if strings.ToLower(strings.TrimSpace(confirm)) != "y" {
+				fmt.Println("Dibatalkan.")
+				continue
+			}
+			if err := model.DeleteModel(target.Path); err != nil {
+				fmt.Fprintln(os.Stderr, "Gagal menghapus:", err)
+				continue
+			}
+			fmt.Println("Terhapus:", target.Path)
+
+			// Kalau yang dihapus model aktif, bersihkan config & matikan server.
+			if cfg.ActiveModel != "" && model.ResolveModelPath(cfg.ActiveModel) == target.Path {
+				cfg.ActiveModel = ""
+				_ = chat.SaveConfig(cfg)
+				if server != nil {
+					_ = server.Close()
+					server = nil
+					orch = chat.NewOrchestrator(server)
+				}
+				fmt.Println("Model aktif dikosongkan. Pilih model baru dengan 'list' lalu 'download <n>'.")
+			}
+			continue
+		case input == "modelfile" || strings.HasPrefix(input, "modelfile "):
+			parts := strings.Fields(input)
+			if len(parts) == 1 {
+				if cfg.ActiveModel == "" {
+					fmt.Println("Belum ada model aktif.")
+				} else {
+					fmt.Println("Model aktif :", model.ResolveModelPath(cfg.ActiveModel))
+				}
+				fmt.Println("Config      :", chat.ConfigPath())
+				fmt.Println("Folder model:", model.ModelsDir())
+				continue
+			}
+			path := strings.TrimSpace(strings.TrimPrefix(input, "modelfile "))
+			resolved := model.ResolveModelPath(path)
+			if _, err := os.Stat(resolved); err != nil {
+				cand := filepath.Join(model.ModelsDir(), filepath.Base(path))
+				if _, statErr := os.Stat(cand); statErr == nil {
+					resolved = cand
+				} else {
+					fmt.Println("File model tidak ditemukan:", path)
+					continue
+				}
+			}
+			cfg.ActiveModel = model.ConfigValue(resolved)
+			if err := chat.SaveConfig(cfg); err != nil {
+				fmt.Fprintln(os.Stderr, "Gagal simpan config:", err)
+				continue
+			}
+			if server != nil {
+				_ = server.Close()
+				server = nil
+			}
+			server = loadModel(resolved)
+			orch = chat.NewOrchestrator(server)
+			continue
+		case input == "edit" || strings.HasPrefix(input, "edit "):
+			parts := strings.Fields(input)
+			if len(parts) == 1 {
+				if strings.TrimSpace(cfg.SystemPrompt) == "" {
+					fmt.Println("Prompt agent (bawaan):")
+					fmt.Println(chat.DefaultSystemPrompt())
+				} else {
+					fmt.Println("Prompt agent (kustom):")
+					fmt.Println(cfg.SystemPrompt)
+				}
+				fmt.Println("\nUbah dengan: edit <teks>  |  reset: edit reset")
+				continue
+			}
+			if parts[1] == "reset" {
+				cfg.SystemPrompt = ""
+				if err := chat.SaveConfig(cfg); err != nil {
+					fmt.Fprintln(os.Stderr, "Gagal simpan config:", err)
+					continue
+				}
+				orch = chat.NewOrchestrator(server)
+				fmt.Println("Prompt agent dikembalikan ke bawaan.")
+				continue
+			}
+			cfg.SystemPrompt = strings.TrimSpace(strings.TrimPrefix(input, "edit "))
+			if err := chat.SaveConfig(cfg); err != nil {
+				fmt.Fprintln(os.Stderr, "Gagal simpan config:", err)
+				continue
+			}
+			orch = chat.NewOrchestrator(server)
+			fmt.Println("Prompt agent diperbarui.")
+			continue
+		case input == "list":
 			res, err := model.CurateDetailed(dev.RAMAvailableGB)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "Error:", err)

@@ -7,7 +7,8 @@ import (
 )
 
 type Config struct {
-	ActiveModel string `json:"active_model"`
+	ActiveModel  string `json:"active_model"`
+	SystemPrompt string `json:"system_prompt,omitempty"` // kosong = pakai prompt bawaan
 }
 
 func ConfigPath() string {

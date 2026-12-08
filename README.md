@@ -69,7 +69,21 @@ go build -o a-termux ./cmd/a-termux
 ./a-termux
 ```
 
-Perintah di dalam chat: `help`, `list`, `download <n>`, `model`, `use <path.gguf>`, `exit`.
+Perintah di dalam chat: `help`, `list`, `download <n>`, `model`, `local`,
+`delete <n>`, `use <path.gguf>`, `modelfile`, `edit`, `exit`.
+
+### Menu manajemen
+
+- `local` — daftar file GGUF yang sudah ada di `~/.local/share/a-termux/models`.
+- `delete` — tampilkan daftar model lokal; `delete <index>` menghapus model
+  (minta konfirmasi `y`). Kalau model aktif ikut terhapus, config dikosongkan
+  dan `llama-server` dimatikan.
+- `modelfile` — info model aktif, path config, dan folder model.
+  `modelfile <path-atau-nama>` mengganti model aktif (nama file dicari di
+  folder models) lalu memuat ulang server.
+- `edit` — lihat prompt sistem agent saat ini.
+  `edit <teks>` mengganti prompt sistem (disimpan di `config.json`).
+  `edit reset` mengembalikan ke prompt bawaan.
 
 ## Troubleshooting
 
