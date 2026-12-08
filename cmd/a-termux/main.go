@@ -40,9 +40,13 @@ func main() {
 	fmt.Printf("Architecture   : %s\n", dev.Architecture)
 	fmt.Printf("Storage free   : %.2f GB\n", dev.StorageFreeGB)
 
-	models, err := model.Curate(dev.RAMAvailableGB)
+	res, err := model.CurateDetailed(dev.RAMAvailableGB)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Error saat kurasi model:", err)
+	}
+	models := res.Models
+	if res.FromCache {
+		fmt.Println("(offline: memakai cache daftar model terakhir)")
 	}
 	fmt.Printf("\n--- Rekomendasi Model (lolos 3 filter) ---\n")
 	if len(models) == 0 {
@@ -54,7 +58,15 @@ func main() {
 	// Muat model aktif (kalau ada) ke llama-server.
 	var server *llama.Server
 	if cfg, err := chat.LoadConfig(); err == nil && cfg.ActiveModel != "" {
-		server = loadModel(cfg.ActiveModel)
+		activePath := model.ResolveModelPath(cfg.ActiveModel)
+		if _, statErr := os.Stat(activePath); statErr != nil {
+			fmt.Fprintf(os.Stderr, "\n[!] Model aktif tidak ditemukan: %s\n", cfg.ActiveModel)
+			fmt.Fprintf(os.Stderr, "    Path yang dicoba: %s\n", activePath)
+			fmt.Println("    Jalankan 'list' lalu 'download <n>' untuk mengunduh model,")
+			fmt.Println("    atau 'use <path.gguf>' bila model sudah ada di lokasi lain.")
+		} else {
+			server = loadModel(activePath)
+		}
 	}
 	defer func() {
 		if server != nil {
@@ -96,7 +108,7 @@ loop:
 				fmt.Fprintln(os.Stderr, "Download gagal:", err)
 				continue
 			}
-			if err := chat.SaveConfig(&chat.Config{ActiveModel: filePath}); err != nil {
+			if err := chat.SaveConfig(&chat.Config{ActiveModel: model.ConfigValue(filePath)}); err != nil {
 				fmt.Fprintln(os.Stderr, "Gagal simpan config:", err)
 			}
 			fmt.Printf("Model %s tersimpan di %s (aktif)\n", m.ModelName, filePath)
@@ -110,6 +122,30 @@ loop:
 			continue
 		}
 
+		if strings.HasPrefix(input, "use ") {
+			path := strings.TrimSpace(strings.TrimPrefix(input, "use "))
+			if path == "" {
+				fmt.Println("Usage: use <path-ke-file.gguf>")
+				continue
+			}
+			resolved := model.ResolveModelPath(path)
+			if _, err := os.Stat(resolved); err != nil {
+				fmt.Printf("File model tidak ditemukan: %s\n", resolved)
+				continue
+			}
+			if err := chat.SaveConfig(&chat.Config{ActiveModel: model.ConfigValue(resolved)}); err != nil {
+				fmt.Fprintln(os.Stderr, "Gagal simpan config:", err)
+				continue
+			}
+			if server != nil {
+				_ = server.Close()
+				server = nil
+			}
+			server = loadModel(resolved)
+			orch = chat.NewOrchestrator(server)
+			continue
+		}
+
 		switch input {
 		case "exit":
 			break loop
@@ -119,12 +155,33 @@ loop:
 			fmt.Println("  help   - tampilkan perintah ini")
 			fmt.Println("  list   - tampilkan rekomendasi model")
 			fmt.Println("  download <n> - download model ke-<n> dari list")
+			fmt.Println("  model  - tampilkan model aktif & statusnya")
+			fmt.Println("  use <path.gguf> - pakai file model lokal")
+			continue
+		case "model":
+			cfg, err := chat.LoadConfig()
+			if err != nil || cfg.ActiveModel == "" {
+				fmt.Println("Belum ada model aktif. Jalankan 'list' lalu 'download <n>'.")
+				continue
+			}
+			resolved := model.ResolveModelPath(cfg.ActiveModel)
+			if _, err := os.Stat(resolved); err != nil {
+				fmt.Printf("Model aktif : %s\n", cfg.ActiveModel)
+				fmt.Printf("Status      : TIDAK DITEMUKAN (%s)\n", resolved)
+			} else {
+				fmt.Printf("Model aktif : %s\n", resolved)
+				fmt.Println("Status      : OK")
+			}
 			continue
 		case "list":
-			models, err = model.Curate(dev.RAMAvailableGB)
+			res, err := model.CurateDetailed(dev.RAMAvailableGB)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "Error:", err)
 				continue
+			}
+			models = res.Models
+			if res.FromCache {
+				fmt.Println("(offline: memakai cache daftar model terakhir)")
 			}
 			if len(models) == 0 {
 				fmt.Println("Tidak ditemukan model.")

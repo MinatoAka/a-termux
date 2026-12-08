@@ -5,10 +5,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 )
 
 // findGGUFPath chooses the best GGUF file path from tree entries.
@@ -47,11 +51,18 @@ func fileSize(entries []FileEntry, path string) int64 {
 
 // ModelInfo is metadata from HF API /api/models/{repoID}.
 type ModelInfo struct {
-	ID          string   `json:"id"`
-	Downloads   int      `json:"downloads"`
-	Likes       int      `json:"likes"`
-	Tags        []string `json:"tags"`
-	PipelineTag string   `json:"pipeline_tag"`
+	ID          string          `json:"id"`
+	Downloads   int             `json:"downloads"`
+	Likes       int             `json:"likes"`
+	Tags        []string        `json:"tags"`
+	PipelineTag string          `json:"pipeline_tag"`
+	Gated       json.RawMessage `json:"gated,omitempty"`
+}
+
+// isGated return true bila repo butuh persetujuan akses.
+func (m ModelInfo) isGated() bool {
+	s := strings.TrimSpace(string(m.Gated))
+	return s != "" && s != "null" && s != "false"
 }
 
 // Candidate represents a GGUF model entry discovered from HF API.
@@ -101,10 +112,107 @@ func LoadCache() ([]Candidate, error) {
 	return list, nil
 }
 
-// Curate builds the filtered model list from candidate repos,
-// returning only models that pass all 3 filters, sorted by popularity.
-func Curate(ramAvailableGB float64) ([]Candidate, error) {
-	candidates := []string{
+const (
+	maxModelParamsB = 4.0
+	maxCandidates   = 18
+	discoverWorkers = 6
+)
+
+// CurateResult adalah hasil kurasi beserta sumber datanya.
+type CurateResult struct {
+	Models    []Candidate
+	FromCache bool
+}
+
+var paramRe = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*b(?:[-_./]|$)`)
+
+// paramSizeB menebak ukuran parameter (dalam miliar) dari nama repo.
+func paramSizeB(id string) (float64, bool) {
+	matches := paramRe.FindAllStringSubmatch(id, -1)
+	best := 0.0
+	found := false
+	for _, m := range matches {
+		v, err := strconv.ParseFloat(m[1], 64)
+		if err != nil {
+			continue
+		}
+		if !found || v > best {
+			best = v
+			found = true
+		}
+	}
+	return best, found
+}
+
+// isToolCapableInstruct menyaring model instruct umum yang mendukung tool.
+func isToolCapableInstruct(id string) bool {
+	n := strings.ToLower(id)
+	for _, bad := range []string{
+		"base", "coder", "math", "embed", "rerank", "abliterated", "uncensored",
+		"-vl", "vision", "audio", "whisper", "tts",
+	} {
+		if strings.Contains(n, bad) {
+			return false
+		}
+	}
+	for _, good := range []string{"instruct", "-it", "chat", "hermes", "ministral"} {
+		if strings.Contains(n, good) {
+			return true
+		}
+	}
+	return false
+}
+
+// isSpecialPurpose menolak model multimodal/embedding berdasarkan tag/pipeline.
+func isSpecialPurpose(tags []string, pipeline string) bool {
+	bad := []string{
+		"audio", "speech", "text-to-speech", "automatic-speech-recognition",
+		"voice", "asr", "ocr", "image-text-to-text", "text-to-image",
+		"vision", "embedding", "rerank", "feature-extraction",
+	}
+	p := strings.ToLower(pipeline)
+	for _, b := range bad {
+		if b == p {
+			return true
+		}
+	}
+	for _, t := range tags {
+		lt := strings.ToLower(t)
+		for _, b := range bad {
+			if strings.Contains(lt, b) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// searchHFModels memanggil HF model listing API (publik, tanpa key).
+func searchHFModels(search string, limit int) ([]ModelInfo, error) {
+	u := fmt.Sprintf("https://huggingface.co/api/models?filter=gguf&sort=downloads&direction=-1&limit=%d&search=%s",
+		limit, url.QueryEscape(search))
+	resp, err := http.Get(u)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("HF search status %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, err
+	}
+	var infos []ModelInfo
+	if err := json.Unmarshal(body, &infos); err != nil {
+		return nil, err
+	}
+	return infos, nil
+}
+
+// seedRepos adalah daftar cadangan bila pencarian dinamis gagal/kosong.
+func seedRepos() []ModelInfo {
+	ids := []string{
 		"Qwen/Qwen2.5-0.5B-Instruct-GGUF",
 		"Qwen/Qwen2.5-1.5B-Instruct-GGUF",
 		"Qwen/Qwen2.5-3B-Instruct-GGUF",
@@ -112,48 +220,117 @@ func Curate(ramAvailableGB float64) ([]Candidate, error) {
 		"bartowski/Llama-3.2-3B-Instruct-GGUF",
 		"mistralai/Ministral-3-3B-Instruct-2512-GGUF",
 	}
+	out := make([]ModelInfo, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, ModelInfo{ID: id})
+	}
+	return out
+}
 
-	var results []Candidate
-	for _, repoID := range candidates {
-		info, err := GetModelInfo(repoID)
+// discoverModels mencari kandidat dinamis dari HF.
+func discoverModels() ([]ModelInfo, error) {
+	var all []ModelInfo
+	var firstErr error
+	for _, q := range []string{"instruct", "hermes"} {
+		infos, err := searchHFModels(q, 300)
 		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
 			continue
 		}
-		if !SupportedFamily(repoID) {
-			continue
+		all = append(all, infos...)
+	}
+	if len(all) == 0 {
+		if firstErr == nil {
+			firstErr = fmt.Errorf("pencarian HF tidak mengembalikan hasil")
 		}
-		if !IsInstruct(info.ID) {
-			continue
-		}
-
-		entries, err := GetTree(repoID)
-		if err != nil {
-			continue
-		}
-		filePath := findGGUFPath(entries)
-		if filePath == "" {
-			continue
-		}
-		sizeBytes := fileSize(entries, filePath)
-		if sizeBytes <= 0 {
-			continue
-		}
-		if !FitsRAM(sizeBytes, ramAvailableGB) {
-			continue
-		}
-
-		results = append(results, Candidate{
-			RepoID:    info.ID,
-			ModelName: info.ID,
-			FilePath:  filePath,
-			SizeBytes: sizeBytes,
-			Downloads: info.Downloads,
-			Likes:     info.Likes,
-			Tags:      info.Tags,
-		})
+		return nil, firstErr
 	}
 
-	// Sort: popular models first (downloads + likes), then smaller size.
+	seen := make(map[string]bool, len(all))
+	var out []ModelInfo
+	for _, m := range all {
+		if m.ID == "" || seen[m.ID] {
+			continue
+		}
+		seen[m.ID] = true
+		if !SupportedFamily(m.ID) || !isToolCapableInstruct(m.ID) || m.isGated() {
+			continue
+		}
+		if isSpecialPurpose(m.Tags, m.PipelineTag) {
+			continue
+		}
+		if sizeB, ok := paramSizeB(m.ID); ok && sizeB > maxModelParamsB {
+			continue
+		}
+		out = append(out, m)
+	}
+
+	sort.Slice(out, func(i, j int) bool {
+		pi := out[i].Downloads + out[i].Likes
+		pj := out[j].Downloads + out[j].Likes
+		if pi != pj {
+			return pi > pj
+		}
+		return out[i].ID < out[j].ID
+	})
+	if len(out) > maxCandidates {
+		out = out[:maxCandidates]
+	}
+	return out, nil
+}
+
+// processInfos mengambil tree tiap repo (paralel) dan menyusun Candidate.
+func processInfos(infos []ModelInfo, ramAvailableGB float64) ([]Candidate, bool) {
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, discoverWorkers)
+
+	var results []Candidate
+	anySuccess := false
+
+	for _, info := range infos {
+		info := info
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			entries, err := GetTree(info.ID)
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			anySuccess = true
+			mu.Unlock()
+
+			filePath := findGGUFPath(entries)
+			if filePath == "" {
+				return
+			}
+			sizeBytes := fileSize(entries, filePath)
+			if sizeBytes <= 0 || !FitsRAM(sizeBytes, ramAvailableGB) {
+				return
+			}
+
+			cand := Candidate{
+				RepoID:    info.ID,
+				ModelName: info.ID,
+				FilePath:  filePath,
+				SizeBytes: sizeBytes,
+				Downloads: info.Downloads,
+				Likes:     info.Likes,
+				Tags:      info.Tags,
+			}
+			mu.Lock()
+			results = append(results, cand)
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+
 	sort.Slice(results, func(i, j int) bool {
 		pi := results[i].Downloads + results[i].Likes
 		pj := results[j].Downloads + results[j].Likes
@@ -162,12 +339,57 @@ func Curate(ramAvailableGB float64) ([]Candidate, error) {
 		}
 		return results[i].SizeBytes < results[j].SizeBytes
 	})
+	return results, anySuccess
+}
 
-	if err := SaveCache(results); err != nil {
-		// Non-fatal: cache failure shouldn't break listing.
-		_ = err
+// filterCached menyaring cache lama berdasarkan RAM yang tersedia sekarang.
+func filterCached(list []Candidate, ramAvailableGB float64) []Candidate {
+	out := make([]Candidate, 0, len(list))
+	for _, c := range list {
+		if c.SizeBytes > 0 && !FitsRAM(c.SizeBytes, ramAvailableGB) {
+			continue
+		}
+		out = append(out, c)
 	}
-	return results, nil
+	return out
+}
+
+// Curate builds the filtered model list, sorted by popularity.
+func Curate(ramAvailableGB float64) ([]Candidate, error) {
+	res, err := CurateDetailed(ramAvailableGB)
+	return res.Models, err
+}
+
+// CurateDetailed seperti Curate, tapi juga melaporkan bila memakai cache offline.
+func CurateDetailed(ramAvailableGB float64) (CurateResult, error) {
+	infos, err := discoverModels()
+	if err != nil || len(infos) == 0 {
+		infos = seedRepos()
+	}
+
+	if len(infos) > 0 {
+		results, anySuccess := processInfos(infos, ramAvailableGB)
+		if len(results) > 0 {
+			_ = SaveCache(results)
+			return CurateResult{Models: results}, nil
+		}
+		if anySuccess {
+			// HF terjangkau, tapi tidak ada model yang lolos filter RAM.
+			return CurateResult{Models: nil}, nil
+		}
+	}
+
+	// Jaringan gagal / tidak ada hasil: pakai cache terakhir.
+	cached, cacheErr := LoadCache()
+	if cacheErr == nil {
+		if filtered := filterCached(cached, ramAvailableGB); len(filtered) > 0 {
+			return CurateResult{Models: filtered, FromCache: true}, nil
+		}
+	}
+	if err != nil {
+		return CurateResult{}, fmt.Errorf("gagal ambil daftar model dari HF dan cache kosong: %w", err)
+	}
+	return CurateResult{}, fmt.Errorf("tidak ada model yang cocok dan cache kosong")
 }
 
 // q4PathFor returns best-effort q4_k_m path guessed from repo ID.

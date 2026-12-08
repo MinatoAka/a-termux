@@ -1,11 +1,13 @@
 package chat
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 
 	"a-termux/internal/llama"
 	"a-termux/internal/tools"
+	"github.com/MinatoAka/myhttp/ai"
 )
 
 // toolDefinitions mengembalikan skema 5 tool yang bisa dipanggil model.
@@ -132,7 +134,14 @@ func executeTool(name, arguments string) (string, error) {
 	case "run_command":
 		return tools.RunCommand(str("cmd"))
 	case "fetch_url":
-		return tools.FetchURL(str("url"))
+		p := ai.Policy{}
+		tf := ai.NewFetchTool(nil, p)
+		argsJSON, _ := json.Marshal(map[string]string{"url": str("url")})
+		result, err := tf.Call(context.Background(), argsJSON)
+		if err != nil {
+			return "", err
+		}
+		return result, nil
 	default:
 		return "", fmt.Errorf("tool tidak dikenal: %s", name)
 	}

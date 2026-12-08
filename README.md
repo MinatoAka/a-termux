@@ -12,6 +12,10 @@ dijalankan lewat `llama.cpp`.
   1. Muat di RAM perangkat (utamakan Q4_K_M).
   2. Mendukung tool/function calling.
   3. Format output JSON untuk pemanggilan tool.
+- Kandidat model dicari **dinamis** dari HF Search API (`instruct` + `hermes`,
+  filter `gguf`, urut downloads) — bukan daftar repo hardcoded.
+- Cache daftar model terakhir di `~/.config/a-termux/models_cache.json`;
+  dipakai otomatis sebagai fallback saat offline.
 - Download GGUF langsung dari Hugging Face dengan progress.
 - Chat + tool calling lewat `llama-server` (HTTP OpenAI-compatible, `--jinja`).
 - Tools yang dijalankan Go: `read_file`, `write_file`, `list_files`,
@@ -65,7 +69,23 @@ go build -o a-termux ./cmd/a-termux
 ./a-termux
 ```
 
-Perintah di dalam chat: `help`, `list`, `download <n>`, `exit`.
+Perintah di dalam chat: `help`, `list`, `download <n>`, `model`, `use <path.gguf>`, `exit`.
+
+## Troubleshooting
+
+**"Model aktif tidak ditemukan"** — model GGUF tidak ikut di repo (ukurannya
+ratusan MB). Di dalam `a-termux`:
+
+```
+model            # lihat path model aktif & statusnya
+list             # daftar model yang cocok
+download 1       # unduh model (index dari list)
+use ~/model.gguf # pakai file GGUF lokal yang sudah ada
+```
+
+Path model di config disimpan portabel (`~/...`) dan otomatis dicari ulang di
+folder `~/.local/share/a-termux/models` bila path lama tidak valid. Jadi config
+yang dibuat di home berbeda tetap bisa dipakai.
 
 ## Struktur
 

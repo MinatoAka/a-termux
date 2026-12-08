@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"a-termux/internal/llama"
+	"a-termux/internal/model"
 )
 
 const systemPrompt = `Kamu adalah asisten AI offline yang berjalan di Termux/Android.
@@ -28,7 +29,7 @@ func NewOrchestrator(server *llama.Server) *Orchestrator {
 	if err != nil {
 		return &Orchestrator{server: server}
 	}
-	return &Orchestrator{cfg: cfg, modelPath: cfg.ActiveModel, server: server}
+	return &Orchestrator{cfg: cfg, modelPath: model.ResolveModelPath(cfg.ActiveModel), server: server}
 }
 
 // Run mengirim input pengguna, menjalankan tool bila diminta model, dan
